@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#090a16">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Pac-Spell">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Pac-Spell Classroom</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/pac-spell-icon.svg">
+  <link rel="icon" href="icons/pac-spell-icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main class="app-shell">
+    <section id="startScreen" class="screen screen-active">
+      <div class="start-layout">
+        <div class="title-block">
+          <div class="mini-maze" aria-hidden="true">
+            <span></span><span></span><span></span><span></span>
+          </div>
+          <p class="eyebrow">Classroom spelling arcade</p>
+          <h1>Pac-Spell</h1>
+          <p class="lead">Catch the letters in order, finish the word, and keep Mario's lives safe.</p>
+          <div class="mode-row" role="group" aria-label="Game mode">
+            <label>
+              <input type="radio" name="mode" value="solo" checked>
+              <span>Solo</span>
+            </label>
+            <label>
+              <input type="radio" name="mode" value="multi">
+              <span>Multiplayer</span>
+            </label>
+          </div>
+          <div class="difficulty-row" role="group" aria-label="Difficulty level">
+            <label>
+              <input type="radio" name="difficulty" value="easy" checked>
+              <span>Easy<br><small>10 lives</small></span>
+            </label>
+            <label>
+              <input type="radio" name="difficulty" value="medium">
+              <span>Medium<br><small>5 lives</small></span>
+            </label>
+            <label>
+              <input type="radio" name="difficulty" value="difficult">
+              <span>Difficult<br><small>3 lives</small></span>
+            </label>
+          </div>
+          <button id="startGameBtn" class="primary-button" type="button">Start Game</button>
+        </div>
+
+        <form id="settingsForm" class="settings-panel">
+          <div class="panel-heading">
+            <div>
+              <p class="eyebrow">Game settings</p>
+              <h2>Vocabulary Builder</h2>
+            </div>
+            <div class="file-actions">
+              <button id="exportBtn" class="icon-button" title="Export vocabulary" type="button">Save</button>
+              <label class="icon-button" title="Import vocabulary">
+                Load
+                <input id="importInput" type="file" accept="application/json">
+              </label>
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <label>
+              Word
+              <input id="wordInput" type="text" placeholder="APPLE" autocomplete="off">
+            </label>
+            <label>
+              Picture URL
+              <input id="imageUrlInput" type="url" placeholder="https://...">
+            </label>
+            <label class="file-field">
+              Upload picture
+              <input id="imageFileInput" type="file" accept="image/*">
+            </label>
+          </div>
+
+          <div class="form-actions">
+            <button id="addWordBtn" class="secondary-button" type="submit">Add Vocabulary</button>
+            <button id="clearSavedBtn" class="ghost-button" type="button">Clear Saved</button>
+          </div>
+
+          <div id="vocabList" class="vocab-list" aria-live="polite"></div>
+        </form>
+      </div>
+    </section>
+
+    <section id="gameScreen" class="screen">
+      <header class="game-hud">
+        <button id="backBtn" class="icon-button" title="Back to settings" type="button">Back</button>
+        <div id="playerBoards" class="player-boards"></div>
+      </header>
+
+      <div class="game-body">
+        <div id="touchControls" class="touch-controls"></div>
+        <div class="arena-frame">
+          <canvas id="gameCanvas" width="960" height="520" aria-label="Pac-Spell game arena"></canvas>
+          <div id="roundBanner" class="round-banner hidden"></div>
+        </div>
+      </div>
+
+      <footer class="game-footer">
+        <div class="controls-hint">Keyboard: Player 1 uses Up/Down. Player 2 can use W/S.</div>
+      </footer>
+    </section>
+  </main>
+
+  <script src="game.js"></script>
+  <script>
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("sw.js");
+      });
+    }
+  </script>
+</body>
+</html>

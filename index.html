@@ -1,0 +1,689 @@
+const STORAGE_KEY = "pacSpellVocabulary";
+const DEFAULT_IMAGE = createDefaultImage();
+const SAMPLE_VOCAB = [
+  { word: "APPLE", image: DEFAULT_IMAGE },
+  { word: "MOON", image: DEFAULT_IMAGE },
+  { word: "STAR", image: DEFAULT_IMAGE }
+];
+
+const startScreen = document.querySelector("#startScreen");
+const gameScreen = document.querySelector("#gameScreen");
+const settingsForm = document.querySelector("#settingsForm");
+const wordInput = document.querySelector("#wordInput");
+const imageUrlInput = document.querySelector("#imageUrlInput");
+const imageFileInput = document.querySelector("#imageFileInput");
+const vocabList = document.querySelector("#vocabList");
+const exportBtn = document.querySelector("#exportBtn");
+const importInput = document.querySelector("#importInput");
+const clearSavedBtn = document.querySelector("#clearSavedBtn");
+const startGameBtn = document.querySelector("#startGameBtn");
+const backBtn = document.querySelector("#backBtn");
+const playerBoards = document.querySelector("#playerBoards");
+const touchControls = document.querySelector("#touchControls");
+const banner = document.querySelector("#roundBanner");
+const canvas = document.querySelector("#gameCanvas");
+const ctx = canvas.getContext("2d");
+
+const laneCount = 5;
+const difficultyLives = {
+  easy: 10,
+  medium: 5,
+  difficult: 3
+};
+let vocabulary = loadVocabulary();
+let state = null;
+let animationFrame = 0;
+let lastTime = 0;
+let pendingImageData = "";
+
+settingsForm.addEventListener("submit", addVocabulary);
+exportBtn.addEventListener("click", exportVocabulary);
+importInput.addEventListener("change", importVocabulary);
+clearSavedBtn.addEventListener("click", clearSavedVocabulary);
+startGameBtn.addEventListener("click", startGame);
+backBtn.addEventListener("click", stopGame);
+imageFileInput.addEventListener("change", readImageFile);
+window.addEventListener("keydown", handleKeyDown);
+touchControls.addEventListener("pointerdown", handleTouchControl);
+touchControls.addEventListener("click", event => event.preventDefault());
+
+renderVocabulary();
+
+function loadVocabulary() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+    return Array.isArray(saved) && saved.length ? saved : SAMPLE_VOCAB;
+  } catch {
+    return SAMPLE_VOCAB;
+  }
+}
+
+function saveVocabulary() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(vocabulary));
+}
+
+function renderVocabulary() {
+  vocabList.innerHTML = "";
+  vocabulary.forEach((item, index) => {
+    const row = document.createElement("div");
+    row.className = "vocab-item";
+    row.innerHTML = `
+      <img src="${escapeAttribute(item.image || DEFAULT_IMAGE)}" alt="">
+      <div>
+        <strong>${escapeHtml(item.word)}</strong>
+        <span>${item.image === DEFAULT_IMAGE ? "Sample picture" : "Custom picture"}</span>
+      </div>
+      <button type="button" title="Remove ${escapeAttribute(item.word)}">×</button>
+    `;
+    row.querySelector("button").addEventListener("click", () => {
+      vocabulary.splice(index, 1);
+      saveVocabulary();
+      renderVocabulary();
+    });
+    vocabList.appendChild(row);
+  });
+}
+
+function addVocabulary(event) {
+  event.preventDefault();
+  const word = normalizeWord(wordInput.value);
+  const image = pendingImageData || imageUrlInput.value.trim() || DEFAULT_IMAGE;
+  if (!word) {
+    showBanner("Add a word first");
+    return;
+  }
+
+  vocabulary.push({ word, image });
+  saveVocabulary();
+  renderVocabulary();
+  settingsForm.reset();
+  pendingImageData = "";
+}
+
+function readImageFile() {
+  const file = imageFileInput.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.addEventListener("load", () => {
+    pendingImageData = reader.result;
+  });
+  reader.readAsDataURL(file);
+}
+
+function exportVocabulary() {
+  const blob = new Blob([JSON.stringify(vocabulary, null, 2)], { type: "application/json" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "pac-spell-vocabulary.json";
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+function importVocabulary() {
+  const file = importInput.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.addEventListener("load", () => {
+    try {
+      const data = JSON.parse(reader.result);
+      if (!Array.isArray(data)) throw new Error("Vocabulary must be an array.");
+      vocabulary = data
+        .map(item => ({
+          word: normalizeWord(item.word || ""),
+          image: String(item.image || DEFAULT_IMAGE)
+        }))
+        .filter(item => item.word);
+      saveVocabulary();
+      renderVocabulary();
+      showBanner("Vocabulary imported");
+    } catch {
+      showBanner("Import failed");
+    }
+  });
+  reader.readAsText(file);
+  importInput.value = "";
+}
+
+function clearSavedVocabulary() {
+  vocabulary = SAMPLE_VOCAB.slice();
+  saveVocabulary();
+  renderVocabulary();
+}
+
+function startGame() {
+  if (!vocabulary.length) {
+    showBanner("Add vocabulary first");
+    return;
+  }
+
+  const mode = document.querySelector("input[name='mode']:checked").value;
+  const difficulty = document.querySelector("input[name='difficulty']:checked").value;
+  const startingLives = difficultyLives[difficulty] || difficultyLives.easy;
+  canvas.width = 960;
+  canvas.height = mode === "multi" ? 640 : 520;
+  state = {
+    running: true,
+    mode,
+    difficulty,
+    startingLives,
+    startedAt: performance.now(),
+    targetWords: vocabulary.length,
+    players: mode === "multi" ? [createPlayer(0, startingLives), createPlayer(1, startingLives)] : [createPlayer(0, startingLives)]
+  };
+
+  startScreen.classList.remove("screen-active");
+  gameScreen.classList.add("screen-active");
+  gameScreen.classList.toggle("multi-game", mode === "multi");
+  renderPlayerBoards();
+  renderTouchControls();
+  state.players.forEach(player => nextWord(player));
+  lastTime = performance.now();
+  cancelAnimationFrame(animationFrame);
+  animationFrame = requestAnimationFrame(loop);
+}
+
+function stopGame() {
+  if (state) state.running = false;
+  cancelAnimationFrame(animationFrame);
+  gameScreen.classList.remove("screen-active");
+  gameScreen.classList.remove("multi-game");
+  startScreen.classList.add("screen-active");
+}
+
+function createPlayer(index, lives) {
+  return {
+    id: index,
+    name: `Player ${index + 1}`,
+    wordsCompleted: 0,
+    lives,
+    finished: false,
+    finishTime: null,
+    waitingUntil: 0,
+    notice: "",
+    noticeUntil: 0,
+    wordIndex: index - 1,
+    targetIndex: 0,
+    pacman: { x: 94, y: 0, radius: 26, mouth: 0, targetLane: 2 },
+    letters: [],
+    particles: [],
+    spawnTimer: 0,
+    speed: 120,
+    board: null
+  };
+}
+
+function nextWord(player) {
+  if (player.finished || player.lives <= 0) return;
+  player.wordIndex = (player.wordIndex + 1) % vocabulary.length;
+  player.targetIndex = 0;
+  player.letters = [];
+  player.spawnTimer = 0;
+  player.speed = Math.min(250, 120 + player.wordIndex * 8);
+  player.pacman.targetLane = 2;
+  player.pacman.y = laneY(playerRect(player), player.pacman.targetLane);
+  updatePlayerBoard(player);
+  showPlayerNotice(player, `${vocabulary[player.wordIndex].word.length} letters`);
+}
+
+function handleKeyDown(event) {
+  if (!state || !state.running) return;
+  const key = event.key.toLowerCase();
+  if (event.key === "ArrowUp" || event.key === "ArrowDown" || key === "w" || key === "s") {
+    event.preventDefault();
+  }
+  if (event.key === "ArrowUp") movePlayer(0, -1);
+  if (event.key === "ArrowDown") movePlayer(0, 1);
+  if (key === "w") movePlayer(1, -1);
+  if (key === "s") movePlayer(1, 1);
+}
+
+function handleTouchControl(event) {
+  const button = event.target.closest("[data-player][data-dir]");
+  if (!button || !state || !state.running) return;
+  event.preventDefault();
+  movePlayer(Number(button.dataset.player), Number(button.dataset.dir));
+}
+
+function movePlayer(playerIndex, direction) {
+  const player = state?.players[playerIndex];
+  if (!player || player.lives <= 0) return;
+  player.pacman.targetLane = Math.max(0, Math.min(laneCount - 1, player.pacman.targetLane + direction));
+}
+
+function loop(time) {
+  if (!state || !state.running) return;
+  const delta = Math.min(0.032, (time - lastTime) / 1000);
+  lastTime = time;
+  update(delta);
+  draw();
+  animationFrame = requestAnimationFrame(loop);
+}
+
+function update(delta) {
+  state.players.forEach(player => updatePlayer(player, delta));
+}
+
+function updatePlayer(player, delta) {
+  if (player.lives <= 0 || player.finished) return;
+  if (player.waitingUntil) {
+    updateParticles(player, delta);
+    if (performance.now() >= player.waitingUntil) {
+      player.waitingUntil = 0;
+      nextWord(player);
+    }
+    return;
+  }
+  const rect = playerRect(player);
+  player.pacman.y += (laneY(rect, player.pacman.targetLane) - player.pacman.y) * Math.min(1, delta * 12);
+  player.pacman.mouth += delta * 12;
+  player.spawnTimer -= delta;
+
+  if (player.spawnTimer <= 0) {
+    spawnLetter(player);
+    player.spawnTimer = Math.max(.55, 1.2 - player.speed / 350);
+  }
+
+  player.letters.forEach(letter => {
+    letter.x -= player.speed * delta;
+    letter.wobble += delta * 5;
+  });
+
+  updateParticles(player, delta);
+
+  eatCollisions(player, rect);
+  player.letters = player.letters.filter(letter => letter.x > -50 && !letter.eaten);
+}
+
+function spawnLetter(player) {
+  const word = vocabulary[player.wordIndex].word;
+  const targetLetter = word[player.targetIndex];
+  const shouldSpawnTarget = Math.random() < .46 || !player.letters.some(letter => letter.char === targetLetter);
+  const char = shouldSpawnTarget ? targetLetter : randomLetterExcept(targetLetter);
+  const lane = Math.floor(Math.random() * laneCount);
+  player.letters.push({
+    char,
+    lane,
+    x: canvas.width + 40,
+    radius: 24,
+    color: shouldSpawnTarget ? "#ffd84a" : ["#ff5fa2", "#2ee7ff", "#65ef9a"][Math.floor(Math.random() * 3)],
+    wobble: Math.random() * 6
+  });
+}
+
+function eatCollisions(player, rect) {
+  const pac = player.pacman;
+  player.letters.forEach(letter => {
+    const dx = letter.x - pac.x;
+    const dy = laneY(rect, letter.lane) - pac.y;
+    if (Math.hypot(dx, dy) > pac.radius + letter.radius - 6) return;
+    letter.eaten = true;
+    const word = vocabulary[player.wordIndex].word;
+    const letterY = laneY(rect, letter.lane);
+    if (letter.char === word[player.targetIndex]) {
+      player.targetIndex += 1;
+      burst(player, letter.x, letterY, "#ffd84a");
+      if (player.targetIndex >= word.length) {
+        player.wordsCompleted += 1;
+        if (player.wordsCompleted >= state.targetWords) {
+          player.finished = true;
+          player.finishTime = performance.now() - state.startedAt;
+          player.letters = [];
+          player.particles = [];
+          showPlayerNotice(player, "All words done");
+        } else {
+          player.letters = [];
+          player.waitingUntil = performance.now() + 900;
+          showPlayerNotice(player, "Word Complete!");
+        }
+        checkGameOver();
+      }
+    } else {
+      player.lives -= 1;
+      burst(player, letter.x, letterY, "#ff665f");
+      checkGameOver();
+    }
+    updatePlayerBoard(player);
+  });
+}
+
+function updateParticles(player, delta) {
+  player.particles.forEach(particle => {
+    particle.x += particle.vx * delta;
+    particle.y += particle.vy * delta;
+    particle.life -= delta;
+  });
+  player.particles = player.particles.filter(particle => particle.life > 0);
+}
+
+function checkGameOver() {
+  if (!state || !state.running) return;
+  if (state.players.every(player => player.lives <= 0)) {
+    endGame("bothOut");
+    return;
+  }
+  if (state.players.every(player => player.finished || player.lives <= 0)) {
+    endGame("complete");
+  }
+}
+
+function endGame(reason = "complete") {
+  state.running = false;
+  draw();
+  banner.textContent = getResultText(reason);
+  banner.classList.remove("hidden");
+}
+
+function getResultText(reason) {
+  if (state.players.length === 1) {
+    const player = state.players[0];
+    return player.lives <= 0 ? "Game Over - You Lose" : `You Win - ${player.wordsCompleted} words`;
+  }
+
+  const [playerOne, playerTwo] = state.players;
+  const winner = getWinner(playerOne, playerTwo);
+
+  if (!winner) {
+    if (reason === "bothOut") return `Tie - ${playerOne.wordsCompleted} words each`;
+    return `Tie - ${playerOne.wordsCompleted} words each`;
+  }
+
+  const reasonText = getWinnerReason(playerOne, playerTwo, winner);
+  return `${winner.name} Wins - ${reasonText}`;
+}
+
+function getWinner(playerOne, playerTwo) {
+  if (playerOne.wordsCompleted !== playerTwo.wordsCompleted) {
+    return playerOne.wordsCompleted > playerTwo.wordsCompleted ? playerOne : playerTwo;
+  }
+
+  const bothCompletedAll = playerOne.wordsCompleted === state.targetWords && playerTwo.wordsCompleted === state.targetWords;
+  if (!bothCompletedAll) return null;
+
+  if (playerOne.lives !== playerTwo.lives) {
+    return playerOne.lives > playerTwo.lives ? playerOne : playerTwo;
+  }
+
+  const bothPerfectLives = playerOne.lives === state.startingLives && playerTwo.lives === state.startingLives;
+  if (bothPerfectLives && playerOne.finishTime !== playerTwo.finishTime) {
+    return playerOne.finishTime < playerTwo.finishTime ? playerOne : playerTwo;
+  }
+
+  return null;
+}
+
+function getWinnerReason(playerOne, playerTwo, winner) {
+  if (playerOne.wordsCompleted !== playerTwo.wordsCompleted) {
+    return `${winner.wordsCompleted} words`;
+  }
+
+  if (playerOne.lives !== playerTwo.lives) {
+    return `${winner.lives} lives left`;
+  }
+
+  return "fastest perfect finish";
+}
+
+function renderPlayerBoards() {
+  playerBoards.innerHTML = "";
+  state.players.forEach(player => {
+    const board = document.createElement("div");
+    board.className = "player-board";
+    board.innerHTML = `
+      <img alt="${player.name} picture clue">
+      <div class="board-main">
+        <div class="board-topline">
+          <p class="eyebrow">${player.name}</p>
+          <span class="board-score"></span>
+        </div>
+        <div class="letter-slots" aria-label="${player.name} spelling progress"></div>
+      </div>
+    `;
+    player.board = {
+      root: board,
+      image: board.querySelector("img"),
+      score: board.querySelector(".board-score"),
+      slots: board.querySelector(".letter-slots")
+    };
+    playerBoards.appendChild(board);
+  });
+}
+
+function renderTouchControls() {
+  touchControls.innerHTML = "";
+  state.players.forEach(player => {
+    const pad = document.createElement("div");
+    pad.className = "touch-pad";
+    pad.dataset.player = String(player.id);
+    pad.innerHTML = `
+      <button type="button" data-player="${player.id}" data-dir="-1" aria-label="${player.name} up">&#9650;</button>
+      <strong>${player.name}</strong>
+      <button type="button" data-player="${player.id}" data-dir="1" aria-label="${player.name} down">&#9660;</button>
+    `;
+    touchControls.appendChild(pad);
+  });
+}
+
+function updatePlayerBoard(player) {
+  if (!player.board) return;
+  const word = vocabulary[player.wordIndex].word;
+  player.board.image.src = vocabulary[player.wordIndex].image || DEFAULT_IMAGE;
+  player.board.score.textContent = `${player.wordsCompleted}/${state.targetWords} words / Mario x${Math.max(0, player.lives)}`;
+  player.board.slots.innerHTML = "";
+  [...word].forEach((char, index) => {
+    const slot = document.createElement("div");
+    slot.className = "slot";
+    slot.textContent = index < player.targetIndex ? char : "";
+    player.board.slots.appendChild(slot);
+  });
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  state.players.forEach(player => drawPlayerArena(player, playerRect(player)));
+}
+
+function drawPlayerArena(player, rect) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(rect.x, rect.y, rect.width, rect.height);
+  ctx.clip();
+  drawMaze(rect, player);
+  player.letters.forEach(letter => drawLetter(letter, rect));
+  player.particles.forEach(drawParticle);
+  drawPacman(player);
+  if (player.lives <= 0 || player.finished) drawStatusOverlay(rect, player);
+  drawPlayerNotice(rect, player);
+  ctx.restore();
+
+  if (state.mode === "multi" && player.id === 0) {
+    ctx.fillStyle = "#2ee7ff";
+    ctx.fillRect(0, rect.y + rect.height - 2, canvas.width, 4);
+  }
+}
+
+function drawMaze(rect, player) {
+  ctx.fillStyle = "#080916";
+  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+  ctx.strokeStyle = "#193ca4";
+  ctx.lineWidth = 6;
+  ctx.strokeRect(rect.x + 18, rect.y + 18, rect.width - 36, rect.height - 36);
+  ctx.lineWidth = 3;
+  for (let index = 0; index < laneCount; index += 1) {
+    const lane = laneY(rect, index);
+    ctx.strokeStyle = index % 2 ? "rgba(46,231,255,.26)" : "rgba(255,216,74,.22)";
+    ctx.beginPath();
+    ctx.setLineDash([16, 18]);
+    ctx.moveTo(rect.x + 40, lane);
+    ctx.lineTo(rect.x + rect.width - 40, lane);
+    ctx.stroke();
+  }
+  ctx.setLineDash([]);
+
+  for (let x = rect.x + 170; x < rect.x + rect.width - 80; x += 180) {
+    ctx.strokeStyle = "#193ca4";
+    ctx.lineWidth = 5;
+    ctx.strokeRect(x, rect.y + 38, 82, 38);
+    ctx.strokeRect(x + 24, rect.y + rect.height - 78, 82, 38);
+  }
+
+  ctx.fillStyle = player.id === 0 ? "#ffd84a" : "#2ee7ff";
+  ctx.font = "900 18px system-ui";
+  ctx.textAlign = "left";
+  ctx.textBaseline = "top";
+  ctx.fillText(player.name, rect.x + 28, rect.y + 26);
+}
+
+function drawPacman(player) {
+  const pac = player.pacman;
+  const mouth = .2 + Math.abs(Math.sin(pac.mouth)) * .55;
+  ctx.save();
+  ctx.translate(pac.x, pac.y);
+  ctx.fillStyle = player.id === 0 ? "#ffd84a" : "#2ee7ff";
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.arc(0, 0, pac.radius, mouth, Math.PI * 2 - mouth);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = "#111";
+  ctx.beginPath();
+  ctx.arc(4, -13, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawLetter(letter, rect) {
+  const y = laneY(rect, letter.lane) + Math.sin(letter.wobble) * 5;
+  ctx.fillStyle = letter.color;
+  ctx.beginPath();
+  ctx.arc(letter.x, y, letter.radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = "#fff9";
+  ctx.stroke();
+  ctx.fillStyle = "#101124";
+  ctx.font = "900 28px system-ui";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(letter.char, letter.x, y + 1);
+}
+
+function drawParticle(particle) {
+  ctx.globalAlpha = Math.max(0, particle.life);
+  ctx.fillStyle = particle.color;
+  ctx.beginPath();
+  ctx.arc(particle.x, particle.y, particle.size, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalAlpha = 1;
+}
+
+function drawStatusOverlay(rect, player) {
+  ctx.fillStyle = "rgba(5, 6, 16, .72)";
+  ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
+  ctx.fillStyle = player.finished ? "#65ef9a" : "#ff665f";
+  ctx.font = "900 42px system-ui";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(player.finished ? `${player.name} Done` : `${player.name} Out`, rect.x + rect.width / 2, rect.y + rect.height / 2);
+}
+
+function drawPlayerNotice(rect, player) {
+  if (!player.notice || performance.now() > player.noticeUntil) return;
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, (player.noticeUntil - performance.now()) / 250);
+  ctx.fillStyle = "#ffd84a";
+  ctx.font = "900 54px system-ui";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.shadowColor = "#7b5200";
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 6;
+  ctx.fillText(player.notice, rect.x + rect.width / 2, rect.y + rect.height / 2);
+  ctx.restore();
+}
+
+function showPlayerNotice(player, text) {
+  player.notice = text;
+  player.noticeUntil = performance.now() + 950;
+}
+
+function burst(player, x, y, color) {
+  for (let i = 0; i < 14; i += 1) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = 70 + Math.random() * 130;
+    player.particles.push({
+      x,
+      y,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      size: 3 + Math.random() * 4,
+      life: .45 + Math.random() * .35,
+      color
+    });
+  }
+}
+
+function playerRect(player) {
+  if (!state || state.mode !== "multi") {
+    return { x: 0, y: 0, width: canvas.width, height: canvas.height };
+  }
+  const gap = 8;
+  const height = (canvas.height - gap) / 2;
+  return {
+    x: 0,
+    y: player.id * (height + gap),
+    width: canvas.width,
+    height
+  };
+}
+
+function laneY(rect, lane) {
+  const top = rect.y + 58;
+  const bottom = rect.y + rect.height - 44;
+  return top + (bottom - top) * (lane / (laneCount - 1));
+}
+
+function showBanner(text) {
+  banner.textContent = text;
+  banner.classList.remove("hidden");
+  window.clearTimeout(showBanner.timer);
+  showBanner.timer = window.setTimeout(() => banner.classList.add("hidden"), 950);
+}
+
+function randomLetterExcept(letter) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+  let char = letter;
+  while (char === letter) {
+    char = alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return char;
+}
+
+function normalizeWord(value) {
+  return String(value).toUpperCase().replace(/[^A-Z]/g, "");
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, char => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
+  }[char]));
+}
+
+function escapeAttribute(value) {
+  return escapeHtml(value).replace(/`/g, "&#96;");
+}
+
+function createDefaultImage() {
+  return "data:image/svg+xml;charset=UTF-8," + encodeURIComponent(`
+    <svg xmlns="http://www.w3.org/2000/svg" width="220" height="220" viewBox="0 0 220 220">
+      <rect width="220" height="220" fill="#101124"/>
+      <circle cx="110" cy="110" r="72" fill="#ffd84a"/>
+      <path d="M110 110 L178 72 A78 78 0 1 0 178 148 Z" fill="#101124"/>
+      <circle cx="105" cy="70" r="8" fill="#101124"/>
+      <text x="110" y="190" text-anchor="middle" font-family="Arial" font-size="24" font-weight="900" fill="#2ee7ff">CLUE</text>
+    </svg>
+  `);
+}

@@ -1,0 +1,19 @@
+{
+  "name": "Pac-Spell Classroom",
+  "short_name": "Pac-Spell",
+  "description": "A Pacman-style classroom spelling game with picture clues, vocabulary import, solo mode, and multiplayer mode.",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#090a16",
+  "theme_color": "#090a16",
+  "icons": [
+    {
+      "src": "icons/pac-spell-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
